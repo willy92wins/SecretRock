@@ -9,6 +9,10 @@ class SecretRock_PlacedEntry
     float oy;
     float oz;
     bool doorOpen;
+    // v2: RocaHeli lift platform at the bottom (lid sealed at the top), and elevator stop 0..2. Older files load
+    // with the defaults (platform up, stop 0).
+    bool platformDown;
+    int cabinStop;
 };
 
 class SecretRock_PlacedFile
@@ -24,8 +28,16 @@ class SecretRock_Persistence
     static const string PATH_TMP = "$profile:SecretRock/placed.json.tmp";
     static const string PATH_BAK = "$profile:SecretRock/placed.json.bak";
     static const string PATH_BAD = "$profile:SecretRock/placed.json.bad";
+    static const string PATH_V1 = "$profile:SecretRock/placed.json.v1";
     static const float MATCH_M = 0.75;
-    static const int FORMAT_VERSION = 1;
+    // Going back to format 1: stop the server, move placed.json, .tmp and .bak away, copy placed.json.v1 to
+    // placed.json, then start the older mod. Format 1 refuses a newer placed.json but not a newer .tmp or .bak.
+    static const int FORMAT_VERSION = 2;
+
+    // Result of saving a RocaHeli state.
+    static const int SAVE_OK = 0;
+    static const int SAVE_UNTRACKED = 1;
+    static const int SAVE_FAILED = 2;
     static const int RESTORE_RETRY_MAX = 3;
 
     // JsonFileLoader<T>.LoadFile/SaveFile: P:\scripts\3_game\tools\jsonfileloader.c:7-66
@@ -37,6 +49,7 @@ class SecretRock_Persistence
     protected static int s_IdSeq;
     protected static int s_RestoreAttempts;
     protected static bool s_RestoreRetry;
+    protected static bool s_OlderKept;
 
     static void SetShutdown()
     {
@@ -52,7 +65,26 @@ class SecretRock_Persistence
 
     static bool IsOurRockType(string t)
     {
+        if (t == "Land_LF_RocaHeli" || t == "Land_LF_RocaHeli_Down")
+            return true;
         return t == "Land_LF_VanillaMonolith1" || t == "Land_LF_VanillaMonolith2" || t == "Land_LF_Monolith4Secure";
+    }
+
+    // Saved class of a placed rock: the RocaHeli restore variant (platform down) is saved as the base class.
+    static string PersistTypeOf(string t)
+    {
+        if (t == "Land_LF_RocaHeli_Down")
+            return "Land_LF_RocaHeli";
+        return t;
+    }
+
+    // Class to create on restore: the RocaHeli with its platform down comes back as the variant whose lid starts open.
+    static string SpawnTypeOf(SecretRock_PlacedEntry e)
+    {
+        string base = PersistTypeOf(e.classname);
+        if (base == "Land_LF_RocaHeli" && e.platformDown)
+            return "Land_LF_RocaHeli_Down";
+        return base;
     }
 
     static bool IsOurRock(Object obj)
@@ -137,7 +169,7 @@ class SecretRock_Persistence
         for (i = 0; i < data.entries.Count(); i++)
         {
             SecretRock_PlacedEntry e = data.entries.Get(i);
-            if (!e || e.classname != classname)
+            if (!e || PersistTypeOf(e.classname) != classname)
                 continue;
             vector ep = Vector(e.px, e.py, e.pz);
             float d = vector.Distance(ep, pos);
@@ -170,21 +202,21 @@ class SecretRock_Persistence
         Save(data);
     }
 
-    static void RegisterPlaced(EntityAI placed)
+    static bool RegisterPlaced(EntityAI placed)
     {
         if (!placed)
-            return;
+            return false;
 
         SecretRock_PlacedFile data = Load();
         if (s_SaveInhibited)
         {
             Print("[SecretRock] RegisterPlaced skipped (save inhibited).");
-            return;
+            return false;
         }
 
         SecretRock_PlacedEntry e = new SecretRock_PlacedEntry();
         e.id = MakeId();
-        e.classname = placed.GetType();
+        e.classname = PersistTypeOf(placed.GetType());
         vector p = placed.GetPosition();
         vector o = placed.GetOrientation();
         e.px = p[0];
@@ -194,23 +226,28 @@ class SecretRock_Persistence
         e.oy = o[1];
         e.oz = o[2];
         e.doorOpen = false;
+        e.platformDown = false;
+        e.cabinStop = 0;
         data.entries.Insert(e);
         BindId(placed, e.id);
-        Save(data);
+        return Save(data);
     }
 
+    // Only by id: a rock without one was never saved (refused at placement, or created by an admin), and the
+    // nearest entry of its class may belong to another rock.
     static void UnregisterEntity(EntityAI ent)
     {
         if (s_Shutdown || !ent)
+            return;
+        string persistId = IdOf(ent);
+        if (persistId == "")
             return;
 
         SecretRock_PlacedFile data = Load();
         if (s_SaveInhibited)
             return;
 
-        int idx = FindIndexById(data, IdOf(ent));
-        if (idx < 0)
-            idx = FindClosestIndex(data, ent.GetType(), ent.GetPosition());
+        int idx = FindIndexById(data, persistId);
         if (idx < 0)
             return;
 
@@ -226,9 +263,10 @@ class SecretRock_Persistence
         Save(data);
     }
 
-    static void OnDoorChanged(Building building)
+    // Only door1 (index 0) is saved; the RocaHeli lid and elevator doors follow the saved platform and cabin.
+    static void OnDoorChanged(Building building, int doorIndex)
     {
-        if (!IsOurRock(building))
+        if (doorIndex != 0 || !IsOurRock(building))
             return;
 
         SecretRock_PlacedFile data = Load();
@@ -237,7 +275,7 @@ class SecretRock_Persistence
 
         int idx = FindIndexById(data, IdOf(building));
         if (idx < 0)
-            idx = FindClosestIndex(data, building.GetType(), building.GetPosition());
+            idx = FindClosestIndex(data, PersistTypeOf(building.GetType()), building.GetPosition());
         if (idx < 0)
             return;
 
@@ -246,27 +284,66 @@ class SecretRock_Persistence
         Save(data);
     }
 
-    static Building FindExisting(string classname, vector pos, array<Building> claimed)
+    // RocaHeli: where the platform and the cabin are going, saved before each run starts. A rock without an entry
+    // (not placed with a kit) is not persistent and reports SAVE_UNTRACKED.
+    static int OnRocaHeliState(Building rock, bool platformDown, int cabinStop)
+    {
+        if (!IsOurRock(rock))
+            return SAVE_UNTRACKED;
+
+        SecretRock_PlacedFile data = Load();
+        if (s_SaveInhibited)
+            return SAVE_FAILED;
+
+        int idx = FindIndexById(data, IdOf(rock));
+        if (idx < 0)
+            idx = FindClosestIndex(data, PersistTypeOf(rock.GetType()), rock.GetPosition());
+        if (idx < 0)
+        {
+            Print("[SecretRock] RocaHeli state not saved: no placed.json entry near " + rock.GetPosition().ToString());
+            return SAVE_UNTRACKED;
+        }
+
+        SecretRock_PlacedEntry e = data.entries.Get(idx);
+        e.platformDown = platformDown;
+        e.cabinStop = cabinStop;
+        if (Save(data))
+            return SAVE_OK;
+        return SAVE_FAILED;
+    }
+
+    // The rock already bound to the entry's id, else the nearest unclaimed rock of its class
+    // (GetObjectsAtPosition3D returns the objects in no particular order).
+    static Building FindExisting(string classname, vector pos, string persistId, array<Building> claimed)
     {
         array<Object> nearby = new array<Object>;
         array<CargoBase> proxy = new array<CargoBase>;
         g_Game.GetObjectsAtPosition3D(pos, MATCH_M, nearby, proxy);
+        Building nearest = null;
+        float nearestDist = MATCH_M + 1.0;
         int i;
         for (i = 0; i < nearby.Count(); i++)
         {
             Object obj = nearby.Get(i);
             if (!obj)
                 continue;
-            if (obj.GetType() != classname)
+            if (PersistTypeOf(obj.GetType()) != classname)
                 continue;
             Building found = Building.Cast(obj);
             if (!found)
                 continue;
             if (BuildingClaimed(claimed, found))
                 continue;
-            return found;
+            if (persistId != "" && IdOf(found) == persistId)
+                return found;
+            float d = vector.Distance(found.GetPosition(), pos);
+            if (d < nearestDist)
+            {
+                nearestDist = d;
+                nearest = found;
+            }
         }
-        return null;
+        return nearest;
     }
 
     static void ApplyDoor(Building b, bool doorOpen)
@@ -315,20 +392,22 @@ class SecretRock_Persistence
 
             vector pos = Vector(e.px, e.py, e.pz);
             vector ori = Vector(e.ox, e.oy, e.oz);
-            Building existing = FindExisting(e.classname, pos, claimed);
+            Building existing = FindExisting(PersistTypeOf(e.classname), pos, e.id, claimed);
             if (existing)
             {
                 BindId(existing, e.id);
                 claimed.Insert(existing);
                 SecretRock_PlacedRock.RestoreEntity(existing);
                 ApplyDoor(existing, e.doorOpen);
+                ApplyRocaHeliState(existing, e);
                 continue;
             }
 
-            Building b = Building.Cast(g_Game.CreateObjectEx(e.classname, pos, ECE_CREATEPHYSICS));
+            string spawnClass = SpawnTypeOf(e);
+            Building b = Building.Cast(g_Game.CreateObjectEx(spawnClass, pos, ECE_CREATEPHYSICS));
             if (!b)
             {
-                Print("[SecretRock] RestoreAll CreateObjectEx failed classname=" + e.classname + " pos=" + pos.ToString() + " id=" + e.id);
+                Print("[SecretRock] RestoreAll CreateObjectEx failed classname=" + spawnClass + " pos=" + pos.ToString() + " id=" + e.id);
                 failed++;
                 continue;
             }
@@ -339,6 +418,7 @@ class SecretRock_Persistence
             claimed.Insert(b);
             SecretRock_PlacedRock.RestoreEntity(b);
             ApplyDoor(b, e.doorOpen);
+            ApplyRocaHeliState(b, e);
         }
 
         if (failed > 0 && s_RestoreAttempts < RESTORE_RETRY_MAX)
@@ -353,6 +433,64 @@ class SecretRock_Persistence
             if (failed > 0)
                 Print("[SecretRock] RestoreAll giving up failed=" + failed.ToString());
         }
+    }
+
+    // Hands the saved platform and cabin state to a restored RocaHeli and creates its parts at once, so saved
+    // vehicles parked on the platform or in the hangar have their floor before their first physics step (RH-01).
+    static void ApplyRocaHeliState(Building b, SecretRock_PlacedEntry e)
+    {
+        Land_LF_RocaHeli rocaHeli = Land_LF_RocaHeli.Cast(b);
+        if (!rocaHeli)
+            return;
+        rocaHeli.SecretRock_RH_SetRestoreState(e.platformDown, e.cabinStop);
+        rocaHeli.SecretRock_RH_SpawnPartsNow();
+    }
+
+    // Before the first save of this format over an older placed.json, keep the older file once as placed.json.v1,
+    // so going back to the older mod is a file copy (it refuses newer versions without writing). Returns false
+    // when that copy fails; the caller must not replace the older file then.
+    static bool KeepOlderFormat()
+    {
+        if (s_OlderKept)
+            return true;
+        if (!FileExist(PATH))
+        {
+            s_OlderKept = true;
+            return true;
+        }
+        SecretRock_PlacedFile kept;
+        string keptErr;
+        if (FileExist(PATH_V1))
+        {
+            if (TryLoadPath(PATH_V1, kept, keptErr) && kept.version < FORMAT_VERSION)
+            {
+                s_OlderKept = true;
+                return true;
+            }
+            Print("[SecretRock] placed.json.v1 unreadable or not an older format; copying it again.");
+            DeleteFile(PATH_V1);
+        }
+        SecretRock_PlacedFile older;
+        string olderErr;
+        if (!TryLoadPath(PATH, older, olderErr) || older.version >= FORMAT_VERSION)
+        {
+            s_OlderKept = true;
+            return true;
+        }
+        if (!CopyFile(PATH, PATH_V1))
+        {
+            Print("[SecretRock] placed.json.v1 copy failed - older placed.json not replaced.");
+            return false;
+        }
+        if (!TryLoadPath(PATH_V1, kept, keptErr) || kept.version >= FORMAT_VERSION)
+        {
+            Print("[SecretRock] placed.json.v1 read-back failed - older placed.json not replaced.");
+            DeleteFile(PATH_V1);
+            return false;
+        }
+        s_OlderKept = true;
+        Print("[SecretRock] placed.json version " + older.version.ToString() + " kept as placed.json.v1 before the format upgrade.");
+        return true;
     }
 
     static bool TryLoadPath(string path, out SecretRock_PlacedFile data, out string err)
@@ -448,6 +586,7 @@ class SecretRock_Persistence
             return data;
         }
 
+        bool newerSeen = false;
         if (TryLoadPath(PATH_TMP, data, err))
         {
             Print("[SecretRock] placed.json missing; promoting parseable .tmp");
@@ -457,6 +596,8 @@ class SecretRock_Persistence
                 PromoteVerified(PATH_TMP, PATH);
             return data;
         }
+        if (err.IndexOf("future sidecar") != -1)
+            newerSeen = true;
 
         if (TryLoadPath(PATH_BAK, data, err))
         {
@@ -467,6 +608,17 @@ class SecretRock_Persistence
             PersistAssignedIds(data, assignedMissing);
             return data;
         }
+        if (err.IndexOf("future sidecar") != -1)
+            newerSeen = true;
+
+        if (newerSeen)
+        {
+            s_SaveInhibited = true;
+            Print("[SecretRock] placed.json missing and a newer-format .tmp or .bak exists - save inhibited (restore placed.json, then restart).");
+            data = new SecretRock_PlacedFile();
+            data.entries = new array<ref SecretRock_PlacedEntry>;
+            return data;
+        }
 
         s_SaveInhibited = false;
         data = new SecretRock_PlacedFile();
@@ -475,15 +627,15 @@ class SecretRock_Persistence
         return data;
     }
 
-    static void Save(SecretRock_PlacedFile data)
+    static bool Save(SecretRock_PlacedFile data)
     {
         if (s_SaveInhibited)
         {
             Print("[SecretRock] placed.json save skipped (inhibited after corrupt load).");
-            return;
+            return false;
         }
         if (!data)
-            return;
+            return false;
         if (!data.entries)
             data.entries = new array<ref SecretRock_PlacedEntry>;
         data.version = FORMAT_VERSION;
@@ -493,12 +645,12 @@ class SecretRock_Persistence
         if (!JsonFileLoader<SecretRock_PlacedFile>.SaveFile(PATH_TMP, data, err))
         {
             Print("[SecretRock] placed.json.tmp save failed: " + err);
-            return;
+            return false;
         }
         if (!FileExist(PATH_TMP))
         {
             Print("[SecretRock] placed.json.tmp missing after write.");
-            return;
+            return false;
         }
 
         SecretRock_PlacedFile verify;
@@ -506,8 +658,11 @@ class SecretRock_Persistence
         if (!TryLoadPath(PATH_TMP, verify, verifyErr))
         {
             Print("[SecretRock] placed.json.tmp read-back failed: " + verifyErr);
-            return;
+            return false;
         }
+
+        if (!KeepOlderFormat())
+            return false;
 
         if (FileExist(PATH))
         {
@@ -516,15 +671,16 @@ class SecretRock_Persistence
             if (!CopyFile(PATH, PATH_BAK))
             {
                 Print("[SecretRock] placed.json.bak copy failed — dest not replaced.");
-                return;
+                return false;
             }
         }
 
         if (!PromoteVerified(PATH_TMP, PATH))
         {
             Print("[SecretRock] placed.json promote from .tmp failed; .tmp and .bak kept.");
-            return;
+            return false;
         }
         DeleteFile(PATH_TMP);
+        return true;
     }
 };

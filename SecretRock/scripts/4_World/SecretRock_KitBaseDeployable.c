@@ -40,6 +40,25 @@ class SecretRock_KitBaseDeployable : DeployableContainer_Base
         return "0 0 0";
     }
 
+    // Place the rock with yaw only (no pitch or roll from the hologram).
+    bool SecretRock_PlaceUpright()
+    {
+        return false;
+    }
+
+    // The kit's rock checks its site (hologram and placement) and sets its own height there.
+    bool SecretRock_HasSiteFit()
+    {
+        return false;
+    }
+
+    // Whether the created rock fits the site where it stands; it may move the rock up or down. Default: any site.
+    bool SecretRock_FitPlaced(EntityAI placed, out string reason)
+    {
+        reason = "";
+        return true;
+    }
+
     override bool IsBasebuildingKit()
     {
         return true;
@@ -109,7 +128,7 @@ class SecretRock_KitBaseDeployable : DeployableContainer_Base
                 continue;
             }
             string t = obj.GetType();
-            if (t == "SecretRock_Holo_VanillaMonolith1" || t == "SecretRock_Holo_VanillaMonolith2" || t == "SecretRock_Holo_Monolith4Secure")
+            if (t == "SecretRock_Holo_VanillaMonolith1" || t == "SecretRock_Holo_VanillaMonolith2" || t == "SecretRock_Holo_Monolith4Secure" || t == "SecretRock_Holo_RocaHeli")
             {
                 g_Game.ObjectDelete(obj);
             }
@@ -135,12 +154,41 @@ class SecretRock_KitBaseDeployable : DeployableContainer_Base
         EntityAI placed = EntityAI.Cast(g_Game.CreateObjectEx(spawnClass, position, ECE_CREATEPHYSICS));
         if (placed)
         {
+            vector placeOrientation = orientation;
+            if (SecretRock_PlaceUpright())
+            {
+                placeOrientation[1] = 0;
+                placeOrientation[2] = 0;
+            }
             placed.SetPosition(position);
-            placed.SetOrientation(orientation);
+            placed.SetOrientation(placeOrientation);
             placed.Update();
+            string fitReason;
+            if (!SecretRock_FitPlaced(placed, fitReason))
+            {
+                Print("[SecretRock] " + spawnClass + " refused at " + position.ToString() + ": " + fitReason + " - kit preserved.");
+                g_Game.ObjectDelete(placed);
+                SetTakeable(true);
+                SetIsBeingPlaced(false);
+                PlayerBase refusedPlayer = PlayerBase.Cast(player);
+                if (refusedPlayer)
+                    refusedPlayer.MessageStatus("The rock does not fit here: " + fitReason + ". Kit preserved.");
+                return;
+            }
             SecretRock_PlacedRock.RestoreEntity(placed);
+            if (!SecretRock_Persistence.RegisterPlaced(placed))
+            {
+                // Not saved, so the rock would vanish at the next restart: it is removed and the kit kept.
+                Print("[SecretRock] Placement of " + spawnClass + " could not be saved - rock removed, kit preserved.");
+                g_Game.ObjectDelete(placed);
+                SetTakeable(true);
+                SetIsBeingPlaced(false);
+                PlayerBase failPlayer = PlayerBase.Cast(player);
+                if (failPlayer)
+                    failPlayer.MessageStatus("Placement could not be saved. Kit preserved.");
+                return;
+            }
             GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(SecretRock_RestorePlacedDeferred, 250, false, placed);
-            SecretRock_Persistence.RegisterPlaced(placed);
             GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(SecretRock_DeferredDelete, 500, false);
         }
         else

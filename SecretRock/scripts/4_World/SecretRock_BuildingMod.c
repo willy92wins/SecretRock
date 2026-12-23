@@ -4,7 +4,7 @@ modded class BuildingBase
     {
         super.OnDoorOpenFinish(params);
         #ifdef SERVER
-        SecretRock_Persistence.OnDoorChanged(this);
+        SecretRock_Persistence.OnDoorChanged(this, params.param1);
         #endif
     }
 
@@ -12,7 +12,7 @@ modded class BuildingBase
     {
         super.OnDoorCloseFinish(params);
         #ifdef SERVER
-        SecretRock_Persistence.OnDoorChanged(this);
+        SecretRock_Persistence.OnDoorChanged(this, params.param1);
         #endif
     }
 };

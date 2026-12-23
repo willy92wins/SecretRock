@@ -2,10 +2,10 @@ class CfgPatches
 {
     class SecretRock
     {
-        units[] = {"SecretRock_VanillaMonolith2_Kit", "SecretRock_Monolith4Secure_Kit", "SecretRock_VanillaMonolith1_Kit"};
+        units[] = {"SecretRock_VanillaMonolith2_Kit", "SecretRock_Monolith4Secure_Kit", "SecretRock_VanillaMonolith1_Kit", "SecretRock_RocaHeli_Kit"};
         weapons[] = {};
         requiredVersion = 0.1;
-        requiredAddons[] = {"DZ_Data", "DZ_Scripts", "lf_vanilla_monolith2", "lf_monolith4secure", "lf_vanilla_monolith1"};
+        requiredAddons[] = {"DZ_Data", "DZ_Scripts", "lf_vanilla_monolith2", "lf_monolith4secure", "lf_vanilla_monolith1", "lf_rocaheli"};
     };
 };
 
@@ -80,6 +80,18 @@ class CfgVehicles
         hiddenSelectionsTextures[] = {""};
         hiddenSelectionsMaterials[] = {""};
     };
+    class SecretRock_Holo_RocaHeli : HouseNoDestruct
+    {
+        scope = 1;
+        displayName = "This is a hologram";
+        model = "lf_rocaheli\data\lf_rocaheli.p3d";
+        autocenter = 0;
+        hologramMaterial = "wooden_case";
+        hologramMaterialPath = "dz\gear\camping\data";
+        hiddenSelections[] = {"placing"};
+        hiddenSelectionsTextures[] = {""};
+        hiddenSelectionsMaterials[] = {""};
+    };
     class SecretRock_VanillaMonolith1_Kit : Inventory_Base
     {
         scope = 2;
@@ -124,5 +136,20 @@ class CfgVehicles
         carveNavmesh = 1;
         physLayer = "item_small";
         projectionTypename = "SecretRock_Holo_Monolith4Secure";
+    };
+    class SecretRock_RocaHeli_Kit : Inventory_Base
+    {
+        scope = 2;
+        displayName = "RocaHeli kit";
+        descriptionShort = "Places the RocaHeli hangar rock, with its lift platform and elevator. Spawn only.";
+        model = "\SecretRock\data\kits\lf_kit_box.p3d";
+        weight = 5000;
+        itemSize[] = {5, 3};
+        rotationFlags = 2;
+        itemBehaviour = 2;
+        canBeDigged = 0;
+        carveNavmesh = 1;
+        physLayer = "item_small";
+        projectionTypename = "SecretRock_Holo_RocaHeli";
     };
 };

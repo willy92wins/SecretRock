@@ -11,6 +11,11 @@
 //     PowerGrid kit flags. Vanilla EvaluateCollision sets colliding on a
 //     terrain-sized rock (IsInTerrain / BBox / angle) and ActionDeployObject
 //     then hides place (ActionCondition needs !IsColliding).
+//     Kits with a site fit (RocaHeli) instead set colliding when the site is
+//     refused and lift the projection to the height the rock will have
+//     (SecretRock_RHSite); client only, the server checks the created rock.
+//   AlignProjectionOnTerrain
+//     upright kits keep the yaw only, as the placed rock does.
 //   RefreshVisual
 //     super on the Holo_* projection only (wooden_case_deployable).
 //     Holo hiddenSelections[] = {"placing"} (p3d selection, not zbytek).
@@ -20,6 +25,13 @@ modded class Hologram
     protected const float SR_HOLO_GROUND_RAY_UP = 2.0;
     protected const float SR_HOLO_GROUND_RAY_DOWN = 20.0;
     protected const float SR_HOLO_GROUND_SNAP_Y = 0.05;
+
+    protected bool m_SRSiteValid;
+    protected bool m_SRSiteOk;
+    protected float m_SRSiteX;
+    protected float m_SRSiteZ;
+    protected float m_SRSiteYaw;
+    protected float m_SRSiteBaseY;
 
     protected bool SecretRock_IsKitProjection()
     {
@@ -33,6 +45,44 @@ modded class Hologram
         }
 
         return false;
+    }
+
+    protected bool SecretRock_KitHasSiteFit()
+    {
+        SecretRock_KitBaseDeployable siteKit = SecretRock_KitBaseDeployable.Cast(m_Parent);
+        if (siteKit)
+            return siteKit.SecretRock_HasSiteFit();
+        return false;
+    }
+
+    // Lifts the projection to the height of its site. EvaluateCollision runs every frame: the site is evaluated
+    // again only after the projection moved 5 cm or turned half a degree.
+    protected bool SecretRock_FitProjection()
+    {
+        if (!m_Projection)
+            return false;
+        vector sitePos = m_Projection.GetPosition();
+        vector siteOri = m_Projection.GetOrientation();
+        float dx = sitePos[0] - m_SRSiteX;
+        float dz = sitePos[2] - m_SRSiteZ;
+        float dyaw = Math.AbsFloat(siteOri[0] - m_SRSiteYaw);
+        if (!m_SRSiteValid || dx * dx + dz * dz > 0.0025 || dyaw > 0.5)
+        {
+            float siteBaseY;
+            string siteReason;
+            m_SRSiteOk = SecretRock_RHSite.Fit(m_Projection, siteBaseY, siteReason);
+            m_SRSiteBaseY = siteBaseY;
+            m_SRSiteX = sitePos[0];
+            m_SRSiteZ = sitePos[2];
+            m_SRSiteYaw = siteOri[0];
+            m_SRSiteValid = true;
+        }
+        if (m_SRSiteOk)
+        {
+            sitePos[1] = m_SRSiteBaseY;
+            m_Projection.SetPosition(sitePos);
+        }
+        return m_SRSiteOk;
     }
 
     protected vector SecretRock_SnapToTerrain(vector pos)
@@ -169,6 +219,8 @@ modded class Hologram
     {
         if (SecretRock_IsKitProjection())
         {
+            if (SecretRock_KitHasSiteFit())
+                return super.IsColliding();
             return false;
         }
         return super.IsColliding();
@@ -178,11 +230,26 @@ modded class Hologram
     {
         if (SecretRock_IsKitProjection())
         {
-            bool bNoCollide = false;
-            SetIsColliding(bNoCollide);
+            bool siteRefused = false;
+            if (SecretRock_KitHasSiteFit() && !GetGame().IsDedicatedServer())
+                siteRefused = !SecretRock_FitProjection();
+            SetIsColliding(siteRefused);
             return;
         }
         super.EvaluateCollision(action_item);
+    }
+
+    override vector AlignProjectionOnTerrain(float timeslice)
+    {
+        SecretRock_KitBaseDeployable uprightKit = SecretRock_KitBaseDeployable.Cast(m_Parent);
+        if (uprightKit && uprightKit.SecretRock_PlaceUpright())
+        {
+            vector uprightYpr = GetDefaultOrientation() + GetProjectionRotation();
+            uprightYpr[1] = 0;
+            uprightYpr[2] = 0;
+            return uprightYpr;
+        }
+        return super.AlignProjectionOnTerrain(timeslice);
     }
 
     override bool IsCollidingAngle()
