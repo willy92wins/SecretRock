@@ -14,14 +14,14 @@ class CfgVehicles
     class Land_LF_Monolith4Secure: HouseNoDestruct
     {
         scope = 2;
-        displayName = "Refugio Monolith 4 La Frontera";
+        displayName = "$STR_LFM4S_SHELTER_NAME";
         model = "lf_monolith4secure\data\lf_monolith4secure.p3d";
         autocenter = 0;
         class Doors
         {
             class Door1
             {
-                displayName = "Entrada secreta";
+                displayName = "$STR_LFM4S_SECRET_ENTRANCE";
                 component = "door1";
                 soundPos = "door1_action";
                 animPeriod = 2.0;

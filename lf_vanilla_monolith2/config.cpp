@@ -14,14 +14,14 @@ class CfgVehicles
     class Land_LF_VanillaMonolith2: HouseNoDestruct
     {
         scope = 2;
-        displayName = "Refugio vanilla Monolith 2";
+        displayName = "$STR_LFVM2_SHELTER_NAME";
         model = "lf_vanilla_monolith2\data\lf_vanilla_monolith2.p3d";
         autocenter = 0;
         class Doors
         {
             class Door1
             {
-                displayName = "Entrada secreta";
+                displayName = "$STR_LFVM2_SECRET_ENTRANCE";
                 component = "door1";
                 soundPos = "door1_action";
                 animPeriod = 2.0;
